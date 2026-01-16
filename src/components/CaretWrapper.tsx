@@ -12,9 +12,10 @@ type CaretWrapperProps = ChildrenProps & {
     style?: StyleProp<ViewStyle>;
     caretWidth?: number;
     caretHeight?: number;
+    isFlipped?: boolean;
 };
 
-function CaretWrapper({children, style, caretWidth, caretHeight}: CaretWrapperProps) {
+function CaretWrapper({children, style, caretWidth, caretHeight, isFlipped = false}: CaretWrapperProps) {
     const theme = useTheme();
     const styles = useThemeStyles();
     const expensifyIcons = useMemoizedLazyExpensifyIcons(['DownArrow'] as const);
@@ -27,6 +28,7 @@ function CaretWrapper({children, style, caretWidth, caretHeight}: CaretWrapperPr
                 fill={theme.icon}
                 width={caretWidth ?? variables.iconSizeExtraSmall}
                 height={caretHeight ?? variables.iconSizeExtraSmall}
+                additionalStyles={isFlipped ? styles.flipUpsideDown : undefined}
             />
         </View>
     );

@@ -141,6 +141,7 @@ function DropdownButton({label, value, viewportOffsetTop, PopoverComponent, medi
                     style={[styles.flex1, styles.mw100, caretWrapperStyle]}
                     caretWidth={variables.iconSizeSmall}
                     caretHeight={variables.iconSizeSmall}
+                    isFlipped={isOverlayVisible}
                 >
                     <Text
                         numberOfLines={1}
