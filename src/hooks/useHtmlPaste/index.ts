@@ -4,6 +4,131 @@ import Parser from '@libs/Parser';
 import CONST from '@src/CONST';
 import type UseHtmlPaste from './types';
 
+type QuillDeltaOp = {
+    insert: string;
+    attributes?: {
+        bold?: boolean;
+        italic?: boolean;
+        strike?: boolean;
+        code?: boolean;
+        link?: string;
+    };
+};
+
+type QuillDelta = {
+    ops: QuillDeltaOp[];
+};
+
+const escapeHTML = (text: string) =>
+    text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
+
+const escapeAttribute = (text: string) => escapeHTML(text).replaceAll('\n', '');
+
+const getMarkdownFromQuillDelta = (clipboardText: string): string | null => {
+    if (!clipboardText) {
+        return null;
+    }
+
+    const trimmedClipboardText = clipboardText.trim();
+    if (!/^\{\s*"ops"\s*:\s*\[/.test(trimmedClipboardText)) {
+        return null;
+    }
+
+    let parsedDelta: unknown;
+    try {
+        parsedDelta = JSON.parse(trimmedClipboardText);
+        // eslint-disable-next-line no-empty
+    } catch (e) {}
+
+    if (!parsedDelta || typeof parsedDelta !== 'object' || !('ops' in parsedDelta)) {
+        return null;
+    }
+
+    const parsedDeltaObject = parsedDelta as Record<string, unknown>;
+    const parsedDeltaKeys = Object.keys(parsedDeltaObject);
+    if (parsedDeltaKeys.length !== 1 || parsedDeltaKeys[0] !== 'ops') {
+        return null;
+    }
+
+    const {ops} = parsedDeltaObject as {ops?: unknown};
+
+    if (!Array.isArray(ops)) {
+        return null;
+    }
+
+    const quillOps: QuillDelta['ops'] = [];
+    for (const op of ops) {
+        if (!op || typeof op !== 'object' || !('insert' in op)) {
+            return null;
+        }
+
+        const insert = (op as {insert?: unknown}).insert;
+        if (typeof insert !== 'string') {
+            return null;
+        }
+
+        const rawAttributes = (op as {attributes?: unknown}).attributes;
+        let attributes: QuillDeltaOp['attributes'];
+        if (rawAttributes === undefined) {
+            attributes = undefined;
+        } else if (rawAttributes && typeof rawAttributes === 'object' && !Array.isArray(rawAttributes)) {
+            const attributesObject = rawAttributes as Record<string, unknown>;
+            const normalizedAttributes: QuillDeltaOp['attributes'] = {};
+            if (typeof attributesObject.bold === 'boolean') {
+                normalizedAttributes.bold = attributesObject.bold;
+            }
+            if (typeof attributesObject.italic === 'boolean') {
+                normalizedAttributes.italic = attributesObject.italic;
+            }
+            if (typeof attributesObject.strike === 'boolean') {
+                normalizedAttributes.strike = attributesObject.strike;
+            }
+            if (typeof attributesObject.code === 'boolean') {
+                normalizedAttributes.code = attributesObject.code;
+            }
+            if (typeof attributesObject.link === 'string') {
+                normalizedAttributes.link = attributesObject.link;
+            }
+            attributes = Object.keys(normalizedAttributes).length > 0 ? normalizedAttributes : undefined;
+        } else {
+            return null;
+        }
+
+        quillOps.push({insert, attributes});
+    }
+
+    let html = '';
+    for (const op of quillOps) {
+        let htmlText = escapeHTML(op.insert).replaceAll('\n', '<br>');
+        const attributes = op.attributes;
+
+        if (attributes?.code) {
+            htmlText = `<code>${htmlText}</code>`;
+        }
+        if (attributes?.bold) {
+            htmlText = `<strong>${htmlText}</strong>`;
+        }
+        if (attributes?.italic) {
+            htmlText = `<em>${htmlText}</em>`;
+        }
+        if (attributes?.strike) {
+            htmlText = `<del>${htmlText}</del>`;
+        }
+        if (attributes?.link) {
+            htmlText = `<a href="${escapeAttribute(attributes.link)}">${htmlText}</a>`;
+        }
+
+        html += htmlText;
+    }
+
+    return Parser.htmlToMarkdown(html, {});
+};
+
 const insertAtCaret = (target: HTMLElement, insertedText: string, maxLength: number) => {
     const currentText = target.textContent ?? '';
 
@@ -106,17 +231,29 @@ const useHtmlPaste: UseHtmlPaste = (textInputRef, preHtmlPasteCallback, isActive
      */
     const handlePastePlainText = useCallback(
         (event: ClipboardEvent) => {
-            // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
-            const clipboardText = event.clipboardData?.getData('text/plain') || event.clipboardData?.getData('text/uri-list');
-            if (!clipboardText) {
+            const clipboardData = event.clipboardData;
+            if (!clipboardData) {
                 return;
             }
+
+            // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
+            const clipboardPlainText = clipboardData.getData('text/plain') || clipboardData.getData('text/uri-list');
 
             const selection = window.getSelection?.();
             const selectedText = selection?.toString() ?? '';
 
-            if (isStandaloneURL(clipboardText) && selectedText) {
-                paste(toMarkdownLink(selectedText, clipboardText));
+            if (clipboardPlainText && isStandaloneURL(clipboardPlainText) && selectedText) {
+                paste(toMarkdownLink(selectedText, clipboardPlainText));
+                return;
+            }
+
+            // Prefer markdown-like clipboard types over plain text when no HTML is available.
+            const clipboardMarkdownText = clipboardData.getData('text/markdown');
+            const clipboardSlackTexty = clipboardData.getData('slack/texty');
+            const clipboardQuillDeltaText = clipboardPlainText ? getMarkdownFromQuillDelta(clipboardPlainText) : null;
+
+            const clipboardText = clipboardMarkdownText || clipboardSlackTexty || clipboardQuillDeltaText || clipboardPlainText;
+            if (!clipboardText) {
                 return;
             }
 
@@ -150,7 +287,8 @@ const useHtmlPaste: UseHtmlPaste = (textInputRef, preHtmlPasteCallback, isActive
                 const pastedHTML = event.clipboardData.getData(TEXT_HTML);
 
                 const domparser = new DOMParser();
-                const embeddedImages = domparser.parseFromString(pastedHTML, TEXT_HTML).images;
+                const parsedDocument = domparser.parseFromString(pastedHTML, TEXT_HTML);
+                const embeddedImages = parsedDocument.images;
 
                 // Exclude parsing img tags in the HTML, as fetching the image via fetch triggers a connect-src Content-Security-Policy error.
                 if (embeddedImages.length > 0 && embeddedImages[0].src) {
@@ -160,9 +298,10 @@ const useHtmlPaste: UseHtmlPaste = (textInputRef, preHtmlPasteCallback, isActive
                         return;
                     }
                 }
-                // If HTML starts with <p dir="ltr">, it means that the text was copied from the markdown input from the native app
-                // and was saved to clipboard with additional styling, so we need to treat this as plain text to avoid adding unnecessary characters.
-                if (pastedHTML.startsWith('<p dir="ltr">')) {
+                // If HTML starts with <p dir="ltr">, it might have been copied from the markdown input from the native app and
+                // saved to clipboard with additional styling. Treat it as plain text only if it doesn't contain markdown-like HTML.
+                const hasMarkdownLikeHTML = !!parsedDocument.querySelector('a,b,strong,i,em,s,del,code,pre,blockquote,ul,ol,li');
+                if (pastedHTML.startsWith('<p dir="ltr">') && !hasMarkdownLikeHTML) {
                     handlePastePlainText(event);
                     return;
                 }

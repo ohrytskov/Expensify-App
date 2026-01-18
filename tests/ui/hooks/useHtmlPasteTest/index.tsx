@@ -15,12 +15,17 @@ jest.mock('@src/hooks/useHtmlPaste', (): typeof useHtmlPaste => {
 describe('useHtmlPaste - handlePastePlainText', () => {
     let textInputRef: RefObject<(HTMLDivElement & Partial<TextInput>) | null>;
 
-    const createMockClipboardEvent = (text: string): ClipboardEvent => {
+    const createMockClipboardEvent = (text: string, otherClipboardData: Record<string, string> = {}): ClipboardEvent => {
+        const clipboardTextByType: Record<string, string> = {
+            'text/plain': text,
+            ...otherClipboardData,
+        };
+
         const clipboardData = {
-            getData: (type: string) => (type === 'text/plain' ? text : ''),
+            getData: (type: string) => clipboardTextByType[type] ?? '',
             files: [] as unknown as FileList,
             items: [] as unknown as DataTransferItemList,
-            types: ['text/plain'],
+            types: Object.keys(clipboardTextByType),
         };
         return {
             clipboardData,
@@ -146,6 +151,92 @@ describe('useHtmlPaste - handlePastePlainText', () => {
 
             expect(textInputRef.current?.textContent).toBe(textWithTrailingWhitespace);
             expect(textInputRef.current?.textContent?.endsWith('   ')).toBe(true);
+        }
+    });
+
+    it('Paste Quill Delta JSON (bold) → converts to Markdown', async () => {
+        const quillDeltaJSON = JSON.stringify({
+            ops: [{insert: 'Test '}, {attributes: {bold: true}, insert: 'bold'}, {insert: ' text'}],
+        });
+
+        mockWindowSelection('');
+        const event = createMockClipboardEvent(quillDeltaJSON);
+
+        const {result} = renderHook<UseHtmlPasteReturn | void, void>(() => useHtmlPaste(textInputRef as unknown as RefObject<TextInput | (HTMLTextAreaElement & TextInput)>));
+        await waitForBatchedUpdatesWithAct();
+
+        expect(result?.current).toBeDefined();
+
+        if (result?.current) {
+            const handlePastePlainText = result.current.handlePastePlainText;
+
+            act(() => handlePastePlainText?.(event));
+
+            expect(textInputRef.current?.textContent).toBe('Test *bold* text');
+        }
+    });
+
+    it('Paste Quill Delta JSON (no formatting) → pastes plain text', async () => {
+        const quillDeltaJSON = JSON.stringify({
+            ops: [{insert: 'Hello'}],
+        });
+
+        mockWindowSelection('');
+        const event = createMockClipboardEvent(quillDeltaJSON);
+
+        const {result} = renderHook<UseHtmlPasteReturn | void, void>(() => useHtmlPaste(textInputRef as unknown as RefObject<TextInput | (HTMLTextAreaElement & TextInput)>));
+        await waitForBatchedUpdatesWithAct();
+
+        expect(result?.current).toBeDefined();
+
+        if (result?.current) {
+            const handlePastePlainText = result.current.handlePastePlainText;
+
+            act(() => handlePastePlainText?.(event));
+
+            expect(textInputRef.current?.textContent).toBe('Hello');
+        }
+    });
+
+    it('Prefer text/markdown over text/plain when available', async () => {
+        const event = createMockClipboardEvent('plain', {
+            'text/markdown': '*markdown*',
+        });
+
+        mockWindowSelection('');
+
+        const {result} = renderHook<UseHtmlPasteReturn | void, void>(() => useHtmlPaste(textInputRef as unknown as RefObject<TextInput | (HTMLTextAreaElement & TextInput)>));
+        await waitForBatchedUpdatesWithAct();
+
+        expect(result?.current).toBeDefined();
+
+        if (result?.current) {
+            const handlePastePlainText = result.current.handlePastePlainText;
+
+            act(() => handlePastePlainText?.(event));
+
+            expect(textInputRef.current?.textContent).toBe('*markdown*');
+        }
+    });
+
+    it('Prefer slack/texty over text/plain when available', async () => {
+        const event = createMockClipboardEvent('plain', {
+            'slack/texty': '*from slack*',
+        });
+
+        mockWindowSelection('');
+
+        const {result} = renderHook<UseHtmlPasteReturn | void, void>(() => useHtmlPaste(textInputRef as unknown as RefObject<TextInput | (HTMLTextAreaElement & TextInput)>));
+        await waitForBatchedUpdatesWithAct();
+
+        expect(result?.current).toBeDefined();
+
+        if (result?.current) {
+            const handlePastePlainText = result.current.handlePastePlainText;
+
+            act(() => handlePastePlainText?.(event));
+
+            expect(textInputRef.current?.textContent).toBe('*from slack*');
         }
     });
 });
